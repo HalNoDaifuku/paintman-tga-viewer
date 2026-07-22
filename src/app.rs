@@ -73,10 +73,12 @@ impl ViewerApp {
         ));
 
         // 下書きレイヤーのオーバーレイテクスチャを作成
-        // (キャンバスと同サイズ。ストローク部分だけ赤色+半透明、それ以外は完全透明)
+        // (キャンバスと同サイズ。各タイル固有の色でストローク部分だけ着色、
+        // それ以外は完全透明)
         if let Some(draft) = &parsed.draft_layer {
             let mut overlay_rgba = vec![0u8; w * h * 4];
             for tile in &draft.tiles {
+                let (tr, tg, tb) = tile.color;
                 for ty in 0..tile.h {
                     let canvas_y = tile.y + ty;
                     if canvas_y as usize >= h {
@@ -89,9 +91,9 @@ impl ViewerApp {
                         }
                         if tile.is_stroke_at(tx, ty) {
                             let idx = (canvas_y as usize * w + canvas_x as usize) * 4;
-                            overlay_rgba[idx] = 255; // R
-                            overlay_rgba[idx + 1] = 40; // G
-                            overlay_rgba[idx + 2] = 40; // B
+                            overlay_rgba[idx] = tr;
+                            overlay_rgba[idx + 1] = tg;
+                            overlay_rgba[idx + 2] = tb;
                             overlay_rgba[idx + 3] = 255; // A (実際の見た目の濃さはtintで調整)
                         }
                     }

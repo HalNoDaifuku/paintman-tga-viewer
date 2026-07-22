@@ -108,6 +108,14 @@ pub struct DraftTile {
     pub width_bytes: u32,
     /// widthBytes * h バイトの1bit/pixelビットマップ (ビット0=ストローク)
     pub bitmap: Vec<u8>,
+    /// このタイル(ストローク)のペン色 (R, G, B)。
+    ///
+    /// 実データの検証により判明した式:
+    ///   R = flags の下位1byte
+    ///   G = flags の上位1byte
+    ///   B = unk1  の下位1byte
+    /// (unk1 の上位1byteは常に0xFFで、色情報ではない固定マーカーと思われる)
+    pub color: (u8, u8, u8),
 }
 
 impl DraftTile {
@@ -354,8 +362,8 @@ fn parse_draft_block(block: &[u8]) -> Option<DraftLayer> {
         if p + 8 > block.len() {
             return None;
         }
-        let _unk1 = read_u16_be(block, p);
-        let _flags = read_u16_be(block, p + 2);
+        let unk1 = read_u16_be(block, p);
+        let flags = read_u16_be(block, p + 2);
         let _unk2 = read_u16_be(block, p + 4);
         let data_len = read_u16_be(block, p + 6) as usize;
         p += 8;
@@ -369,6 +377,14 @@ fn parse_draft_block(block: &[u8]) -> Option<DraftLayer> {
         let needed = (width_bytes as usize) * (h as usize);
         let bitmap = decode_rle_bytes(rle_data, needed)?;
 
+        // ペン色の復元 (実データ検証済みの式):
+        //   R = flagsの下位1byte, G = flagsの上位1byte, B = unk1の下位1byte
+        let color = (
+            (flags & 0x00ff) as u8,
+            (flags >> 8) as u8,
+            (unk1 & 0x00ff) as u8,
+        );
+
         tiles.push(DraftTile {
             x,
             y,
@@ -376,6 +392,7 @@ fn parse_draft_block(block: &[u8]) -> Option<DraftLayer> {
             h,
             width_bytes,
             bitmap,
+            color,
         });
     }
 
