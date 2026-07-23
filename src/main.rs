@@ -15,7 +15,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             setup_japanese_font(&cc.egui_ctx);
-            Box::new(app::ViewerApp::default())
+            Ok(Box::new(app::ViewerApp::default()))
         }),
     )
 }
@@ -27,9 +27,11 @@ fn setup_japanese_font(ctx: &egui::Context) {
 
     fonts.font_data.insert(
         "noto_sans_jp".to_owned(),
+        // egui 0.35 では FontData を Arc で保持するため .into() で変換する
         egui::FontData::from_static(include_bytes!(
             "../assets/fonts/NotoSansJP-VariableFont_wght.ttf"
-        )),
+        ))
+        .into(),
     );
 
     // Proportional(可変幅)フォントの最優先に日本語フォントを挿入

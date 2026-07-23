@@ -218,213 +218,215 @@ impl ViewerApp {
         // 同じ画像ローカル座標が、新しいズームでも同じスクリーン位置に来るようpanを再計算
         self.pan = (anchor_screen - viewport_min) - image_local * self.zoom;
     }
+
+    /// ツールバー(1行目)の描画
+    fn draw_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            if ui.button("開く…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("TGA画像", &["tga"])
+                    .pick_file()
+                {
+                    self.open_file(path, ctx);
+                }
+            }
+
+            if let Some(path) = &self.current_path {
+                ui.label(path);
+            }
+
+            ui.separator();
+
+            let has_draft = matches!(&self.parsed, Some(p) if p.draft_layer.is_some());
+            ui.add_enabled_ui(has_draft, |ui| {
+                ui.checkbox(&mut self.show_draft_overlay, "下書きレイヤーを表示");
+                ui.add(egui::Slider::new(&mut self.overlay_alpha, 0..=255).text("不透明度"));
+            });
+
+            if let Some(parsed) = &self.parsed {
+                ui.separator();
+                match &parsed.draft_layer {
+                    Some(draft) => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(200, 60, 60),
+                            format!(
+                                "⚠ PaintMan向け出力・下書きレイヤーあり ({}タイル)",
+                                draft.tiles.len()
+                            ),
+                        );
+                    }
+                    None => {
+                        ui.colored_label(egui::Color32::GRAY, "下書きレイヤーは検出されませんでした");
+                    }
+                }
+            }
+
+            ui.separator();
+            ui.label(format!("{:.0}%", self.zoom * 100.0));
+            ui.weak("パン: Space+左drag / 中drag　ズーム: ホイール / Ctrl+Space+左drag(上下)");
+        });
+    }
+
+    /// シークバー(最下段)の描画。戻り値は「ユーザーがこのフレームでインデックスを変更したか」
+    fn draw_seek_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(seq) = &self.frame_sequence else {
+            return;
+        };
+        let frame_count = seq.frames.len();
+        let mut index = seq.current_index;
+        let current_name = seq.frames[index]
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("◀").clicked() && index > 0 {
+                index -= 1;
+            }
+
+            let slider =
+                egui::Slider::new(&mut index, 0..=frame_count.saturating_sub(1)).show_value(false);
+            ui.add(slider);
+
+            if ui.button("▶").clicked() && index + 1 < frame_count {
+                index += 1;
+            }
+
+            ui.label(format!("{} / {}", index + 1, frame_count));
+            ui.weak(current_name);
+            ui.weak("(← →キーでコマ送り)");
+        });
+
+        if index != seq.current_index {
+            self.go_to_frame(index, ctx);
+        }
+    }
+
+    /// 画像表示エリア(キャンバス)の描画。パン・ズーム操作もここで処理する。
+    fn draw_canvas(&mut self, ui: &mut egui::Ui, available_height: f32) {
+        if let Some(err) = &self.error_message {
+            ui.colored_label(egui::Color32::RED, err);
+            return;
+        }
+
+        let Some(base_tex) = self.base_texture.clone() else {
+            ui.allocate_ui(egui::vec2(ui.available_width(), available_height), |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label("「開く…」からTGAファイルを選択してください");
+                });
+            });
+            return;
+        };
+
+        let (viewport_rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), available_height),
+            egui::Sense::click_and_drag(),
+        );
+
+        let space_held = ui.input(|i| i.key_down(Key::Space));
+        let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+
+        // --- ホイールズーム(カーソル位置を中心に、毎フレームのポインタ位置に追従) ---
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll != 0.0 {
+            if let Some(hover_pos) = response.hover_pos() {
+                let factor = (scroll * 0.0015).exp();
+                let new_zoom = self.zoom * factor;
+                self.zoom_at(hover_pos, viewport_rect.min, new_zoom);
+            }
+        }
+
+        // --- 中ボタンドラッグ: 常にパン ---
+        if response.dragged_by(PointerButton::Middle) {
+            self.pan += response.drag_delta();
+        }
+
+        // --- Ctrl+Space+左ドラッグ(上下): ドラッグ開始位置をアンカーにズーム ---
+        if space_held && ctrl_held && response.dragged_by(PointerButton::Primary) {
+            let anchor = *self.zoom_drag_anchor.get_or_insert_with(|| {
+                response
+                    .interact_pointer_pos()
+                    .unwrap_or(viewport_rect.center())
+            });
+            let dy = response.drag_delta().y;
+            // 上ドラッグ(dy<0)でズームイン、下ドラッグ(dy>0)でズームアウト
+            let factor = (-dy * 0.01).exp();
+            let new_zoom = self.zoom * factor;
+            self.zoom_at(anchor, viewport_rect.min, new_zoom);
+        } else {
+            // ズームドラッグ中でなければアンカーを解除し、次回ドラッグ開始時に
+            // 新しいアンカーが取得されるようにする
+            self.zoom_drag_anchor = None;
+        }
+
+        // --- Space + 左ドラッグ(Ctrl無し): パン ---
+        if space_held && !ctrl_held && response.dragged_by(PointerButton::Primary) {
+            self.pan += response.drag_delta();
+        }
+
+        // --- 描画 ---
+        let painter = ui.painter_at(viewport_rect);
+        painter.rect_filled(viewport_rect, 0.0, egui::Color32::WHITE);
+
+        let image_size = base_tex.size_vec2() * self.zoom;
+        let image_rect = egui::Rect::from_min_size(viewport_rect.min + self.pan, image_size);
+
+        // 下書きレイヤーは通常のTGA画像の「下」に描画する。
+        // 通常画像側の透明部分(アルファ0)から下書きが透けて見える構成。
+        if self.show_draft_overlay {
+            if let Some(overlay_tex) = &self.overlay_texture {
+                let tint =
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, self.overlay_alpha);
+                painter.image(
+                    overlay_tex.id(),
+                    image_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    tint,
+                );
+            }
+        }
+
+        painter.image(
+            base_tex.id(),
+            image_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
 }
 
 impl eframe::App for ViewerApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    // eframe 0.35 以降、App::update は App::ui に置き換えられ、
+    // &egui::Context の代わりにアプリ全体を表す &mut egui::Ui が渡される。
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
         // --- 左右矢印キーでコマ送り(テキスト入力欄が無いので常時受け付けてよい) ---
-        if self.frame_sequence.is_some() {
+        if let Some(seq) = &self.frame_sequence {
             let (pressed_left, pressed_right) = ctx.input(|i| {
                 (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight))
             });
-            if pressed_left {
-                if let Some(seq) = &self.frame_sequence {
-                    if seq.current_index > 0 {
-                        self.go_to_frame(seq.current_index - 1, ctx);
-                    }
-                }
-            } else if pressed_right {
-                if let Some(seq) = &self.frame_sequence {
-                    if seq.current_index + 1 < seq.frames.len() {
-                        self.go_to_frame(seq.current_index + 1, ctx);
-                    }
-                }
+            if pressed_left && seq.current_index > 0 {
+                self.go_to_frame(seq.current_index - 1, &ctx);
+            } else if pressed_right && seq.current_index + 1 < seq.frames.len() {
+                self.go_to_frame(seq.current_index + 1, &ctx);
             }
         }
 
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("開く…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("TGA画像", &["tga"])
-                        .pick_file()
-                    {
-                        self.open_file(path, ctx);
-                    }
-                }
+        self.draw_toolbar(ui, &ctx);
 
-                if let Some(path) = &self.current_path {
-                    ui.label(path);
-                }
+        // シークバーがある場合は先に高さ分を見積もり、キャンバスの高さから差し引く
+        // (パネルを使わない構成のため、大まかな固定値で近似する)
+        let has_seek_bar = self.frame_sequence.is_some();
+        let seek_bar_reserved = if has_seek_bar { 44.0 } else { 0.0 };
+        let canvas_height = (ui.available_height() - seek_bar_reserved).max(50.0);
 
-                ui.separator();
+        self.draw_canvas(ui, canvas_height);
 
-                let has_draft = matches!(&self.parsed, Some(p) if p.draft_layer.is_some());
-                ui.add_enabled_ui(has_draft, |ui| {
-                    ui.checkbox(&mut self.show_draft_overlay, "下書きレイヤーを表示");
-                    ui.add(
-                        egui::Slider::new(&mut self.overlay_alpha, 0..=255)
-                            .text("不透明度"),
-                    );
-                });
-
-                if let Some(parsed) = &self.parsed {
-                    ui.separator();
-                    match &parsed.draft_layer {
-                        Some(draft) => {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(200, 60, 60),
-                                format!(
-                                    "⚠ PaintMan向け出力・下書きレイヤーあり ({}タイル)",
-                                    draft.tiles.len()
-                                ),
-                            );
-                        }
-                        None => {
-                            ui.colored_label(
-                                egui::Color32::GRAY,
-                                "下書きレイヤーは検出されませんでした",
-                            );
-                        }
-                    }
-                }
-
-                ui.separator();
-                ui.label(format!("{:.0}%", self.zoom * 100.0));
-                ui.weak("パン: Space+左drag / 中drag　ズーム: ホイール / Ctrl+Space+左drag(上下)");
-            });
-        });
-
-        // --- 連番シーク バー(画面下) ---
-        if let Some(seq) = &self.frame_sequence {
-            let frame_count = seq.frames.len();
-            let mut index = seq.current_index;
-            let current_name = seq.frames[index]
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
-
-            egui::TopBottomPanel::bottom("seek_bar").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("◀").clicked() && index > 0 {
-                        index -= 1;
-                    }
-
-                    let slider = egui::Slider::new(&mut index, 0..=frame_count.saturating_sub(1))
-                        .show_value(false);
-                    ui.add(slider);
-
-                    if ui.button("▶").clicked() && index + 1 < frame_count {
-                        index += 1;
-                    }
-
-                    ui.label(format!("{} / {}", index + 1, frame_count));
-                    ui.weak(current_name);
-                    ui.weak("(← →キーでコマ送り)");
-                });
-            });
-
-            if index != seq.current_index {
-                self.go_to_frame(index, ctx);
-            }
+        if has_seek_bar {
+            self.draw_seek_bar(ui, &ctx);
         }
-
-        // 画像表示エリア全体の背景を白に固定する
-        let white_frame = egui::Frame::default().fill(egui::Color32::WHITE);
-
-        egui::CentralPanel::default()
-            .frame(white_frame)
-            .show(ctx, |ui| {
-                if let Some(err) = &self.error_message {
-                    ui.colored_label(egui::Color32::RED, err);
-                    return;
-                }
-
-                let Some(base_tex) = self.base_texture.clone() else {
-                    ui.centered_and_justified(|ui| {
-                        ui.label("「開く…」からTGAファイルを選択してください");
-                    });
-                    return;
-                };
-
-                let viewport_rect = ui.available_rect_before_wrap();
-                let response =
-                    ui.interact(viewport_rect, ui.id().with("pan_zoom_area"), egui::Sense::click_and_drag());
-
-                let space_held = ui.input(|i| i.key_down(Key::Space));
-                let ctrl_held = ui.input(|i| i.modifiers.ctrl);
-
-                // --- ホイールズーム(カーソル位置を中心に、毎フレームのポインタ位置に追従) ---
-                let scroll = ui.input(|i| i.raw_scroll_delta.y);
-                if scroll != 0.0 {
-                    if let Some(hover_pos) = response.hover_pos() {
-                        let factor = (scroll * 0.0015).exp();
-                        let new_zoom = self.zoom * factor;
-                        self.zoom_at(hover_pos, viewport_rect.min, new_zoom);
-                    }
-                }
-
-                // --- 中ボタンドラッグ: 常にパン ---
-                if response.dragged_by(PointerButton::Middle) {
-                    self.pan += response.drag_delta();
-                }
-
-                // --- Ctrl+Space+左ドラッグ(上下): ドラッグ開始位置をアンカーにズーム ---
-                if space_held && ctrl_held && response.dragged_by(PointerButton::Primary) {
-                    let anchor = *self.zoom_drag_anchor.get_or_insert_with(|| {
-                        response
-                            .interact_pointer_pos()
-                            .unwrap_or(viewport_rect.center())
-                    });
-                    let dy = response.drag_delta().y;
-                    // 上ドラッグ(dy<0)でズームイン、下ドラッグ(dy>0)でズームアウト
-                    let factor = (-dy * 0.01).exp();
-                    let new_zoom = self.zoom * factor;
-                    self.zoom_at(anchor, viewport_rect.min, new_zoom);
-                } else {
-                    // ズームドラッグ中でなければアンカーを解除し、次回ドラッグ開始時に
-                    // 新しいアンカーが取得されるようにする
-                    self.zoom_drag_anchor = None;
-                }
-
-                // --- Space + 左ドラッグ(Ctrl無し): パン ---
-                if space_held && !ctrl_held && response.dragged_by(PointerButton::Primary) {
-                    self.pan += response.drag_delta();
-                }
-
-                // --- 描画 ---
-                let painter = ui.painter_at(viewport_rect);
-                painter.rect_filled(viewport_rect, 0.0, egui::Color32::WHITE);
-
-                let image_size = base_tex.size_vec2() * self.zoom;
-                let image_rect = egui::Rect::from_min_size(viewport_rect.min + self.pan, image_size);
-
-                // 下書きレイヤーは通常のTGA画像の「下」に描画する。
-                // 通常画像側の透明部分(アルファ0)から下書きが透けて見える構成。
-                if self.show_draft_overlay {
-                    if let Some(overlay_tex) = &self.overlay_texture {
-                        let tint = egui::Color32::from_rgba_unmultiplied(
-                            255,
-                            255,
-                            255,
-                            self.overlay_alpha,
-                        );
-                        painter.image(
-                            overlay_tex.id(),
-                            image_rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            tint,
-                        );
-                    }
-                }
-
-                painter.image(
-                    base_tex.id(),
-                    image_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            });
     }
 }
