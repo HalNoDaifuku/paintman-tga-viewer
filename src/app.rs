@@ -21,10 +21,15 @@ fn build_frame_sequence(path: &Path) -> Option<FrameSequence> {
     let stem = path.file_stem()?.to_str()?;
     let ext = path.extension()?.to_str()?;
 
-    // stem末尾の連続した数字部分を「連番の数字」とみなす
+    // stem末尾の連続した数字部分を「連番の数字」とみなす。
+    // 注意: `rfind` はマッチした文字の「開始バイト位置」を返すため、単純に+1すると
+    // 日本語などマルチバイト文字の途中を指してしまいパニックする(文字境界違反)。
+    // `char_indices` + `len_utf8()` で、その文字の「直後」の正しい境界を求める。
     let digit_start = stem
-        .rfind(|c: char| !c.is_ascii_digit())
-        .map(|i| i + 1)
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !c.is_ascii_digit())
+        .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(0);
     let digit_end = stem.len();
     if digit_start == digit_end {
