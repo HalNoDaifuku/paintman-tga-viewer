@@ -1,7 +1,70 @@
+use std::path::{Path, PathBuf};
+
 use eframe::egui;
 use eframe::egui::{Key, PointerButton};
 
 use crate::tga::{self, ParsedTga};
+
+/// 同じディレクトリ内にある「連番」ファイル群(例: E_0001.tga, E_0002.tga, ...)。
+/// ファイル名の拡張子直前にある数字の並びを連番とみなす。
+struct FrameSequence {
+    /// 連番順にソート済みのファイルパス一覧
+    frames: Vec<PathBuf>,
+    /// `frames` の中で現在表示中のもののインデックス
+    current_index: usize,
+}
+
+/// `path` を含む「連番シーケンス」を、同じフォルダ内のファイルから検出する。
+/// 連番と判定できるファイルが `path` 以外に1つも無い場合は None を返す。
+fn build_frame_sequence(path: &Path) -> Option<FrameSequence> {
+    let dir = path.parent()?;
+    let stem = path.file_stem()?.to_str()?;
+    let ext = path.extension()?.to_str()?;
+
+    // stem末尾の連続した数字部分を「連番の数字」とみなす
+    let digit_start = stem
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let digit_end = stem.len();
+    if digit_start == digit_end {
+        return None; // 末尾に数字が無いので連番ファイルとは判定しない
+    }
+    let prefix = &stem[..digit_start];
+    let width = digit_end - digit_start;
+
+    let mut frames: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else { continue };
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some(ext) {
+            continue;
+        }
+        let Some(s) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !s.starts_with(prefix) {
+            continue;
+        }
+        let rest = &s[prefix.len()..];
+        if rest.len() != width || !rest.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(n) = rest.parse::<u64>() {
+            frames.push((n, p));
+        }
+    }
+
+    if frames.len() <= 1 {
+        return None; // 自分以外に連番仲間が見つからなければ「連番」とは扱わない
+    }
+    frames.sort_by_key(|(n, _)| *n);
+    let current_index = frames.iter().position(|(_, p)| p.as_path() == path)?;
+    Some(FrameSequence {
+        frames: frames.into_iter().map(|(_, p)| p).collect(),
+        current_index,
+    })
+}
 
 pub struct ViewerApp {
     current_path: Option<String>,
@@ -13,6 +76,8 @@ pub struct ViewerApp {
 
     show_draft_overlay: bool,
     overlay_alpha: u8,
+
+    frame_sequence: Option<FrameSequence>,
 
     // --- パン・ズーム ---
     /// 画像(拡大前)の左上を、ビューポート左上からどれだけずらして描画するか(スクリーン座標系)
@@ -35,6 +100,7 @@ impl Default for ViewerApp {
             overlay_texture: None,
             show_draft_overlay: true,
             overlay_alpha: 160,
+            frame_sequence: None,
             pan: egui::Vec2::ZERO,
             zoom: 1.0,
             zoom_drag_anchor: None,
@@ -43,7 +109,29 @@ impl Default for ViewerApp {
 }
 
 impl ViewerApp {
-    fn open_file(&mut self, path: std::path::PathBuf, ctx: &egui::Context) {
+    /// ファイルダイアログ等、ユーザーが明示的に選んだファイルを開く。
+    /// 連番シーケンスもここで検出し直す。
+    fn open_file(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.frame_sequence = build_frame_sequence(&path);
+        self.load_path(path, ctx);
+    }
+
+    /// コマ送り(前後の連番ファイルへの移動)専用。既知の `frame_sequence` は保持したまま
+    /// 表示だけを切り替える。
+    fn go_to_frame(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(seq) = &mut self.frame_sequence else {
+            return;
+        };
+        if index >= seq.frames.len() {
+            return;
+        }
+        seq.current_index = index;
+        let path = seq.frames[index].clone();
+        self.load_path(path, ctx);
+    }
+
+    /// 実際にTGAファイルを読み込み、パースしてテクスチャを作る共通処理。
+    fn load_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.error_message = None;
         self.base_texture = None;
         self.overlay_texture = None;
@@ -134,6 +222,26 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // --- 左右矢印キーでコマ送り(テキスト入力欄が無いので常時受け付けてよい) ---
+        if self.frame_sequence.is_some() {
+            let (pressed_left, pressed_right) = ctx.input(|i| {
+                (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight))
+            });
+            if pressed_left {
+                if let Some(seq) = &self.frame_sequence {
+                    if seq.current_index > 0 {
+                        self.go_to_frame(seq.current_index - 1, ctx);
+                    }
+                }
+            } else if pressed_right {
+                if let Some(seq) = &self.frame_sequence {
+                    if seq.current_index + 1 < seq.frames.len() {
+                        self.go_to_frame(seq.current_index + 1, ctx);
+                    }
+                }
+            }
+        }
+
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("開く…").clicked() {
@@ -186,6 +294,41 @@ impl eframe::App for ViewerApp {
                 ui.weak("パン: Space+左drag / 中drag　ズーム: ホイール / Ctrl+Space+左drag(上下)");
             });
         });
+
+        // --- 連番シーク バー(画面下) ---
+        if let Some(seq) = &self.frame_sequence {
+            let frame_count = seq.frames.len();
+            let mut index = seq.current_index;
+            let current_name = seq.frames[index]
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+
+            egui::TopBottomPanel::bottom("seek_bar").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("◀").clicked() && index > 0 {
+                        index -= 1;
+                    }
+
+                    let slider = egui::Slider::new(&mut index, 0..=frame_count.saturating_sub(1))
+                        .show_value(false);
+                    ui.add(slider);
+
+                    if ui.button("▶").clicked() && index + 1 < frame_count {
+                        index += 1;
+                    }
+
+                    ui.label(format!("{} / {}", index + 1, frame_count));
+                    ui.weak(current_name);
+                    ui.weak("(← →キーでコマ送り)");
+                });
+            });
+
+            if index != seq.current_index {
+                self.go_to_frame(index, ctx);
+            }
+        }
 
         // 画像表示エリア全体の背景を白に固定する
         let white_frame = egui::Frame::default().fill(egui::Color32::WHITE);
@@ -257,13 +400,8 @@ impl eframe::App for ViewerApp {
                 let image_size = base_tex.size_vec2() * self.zoom;
                 let image_rect = egui::Rect::from_min_size(viewport_rect.min + self.pan, image_size);
 
-                painter.image(
-                    base_tex.id(),
-                    image_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-
+                // 下書きレイヤーは通常のTGA画像の「下」に描画する。
+                // 通常画像側の透明部分(アルファ0)から下書きが透けて見える構成。
                 if self.show_draft_overlay {
                     if let Some(overlay_tex) = &self.overlay_texture {
                         let tint = egui::Color32::from_rgba_unmultiplied(
@@ -280,6 +418,13 @@ impl eframe::App for ViewerApp {
                         );
                     }
                 }
+
+                painter.image(
+                    base_tex.id(),
+                    image_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
             });
     }
 }
