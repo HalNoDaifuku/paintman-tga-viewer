@@ -1,4 +1,5 @@
 use eframe::egui;
+use eframe::egui::{Key, PointerButton};
 
 use crate::tga::{self, ParsedTga};
 
@@ -13,9 +14,15 @@ pub struct ViewerApp {
     show_draft_overlay: bool,
     overlay_alpha: u8,
 
-    // パン・ズーム
-    zoom: f32,
+    // --- パン・ズーム ---
+    /// 画像(拡大前)の左上を、ビューポート左上からどれだけずらして描画するか(スクリーン座標系)
     pan: egui::Vec2,
+    /// 拡大率
+    zoom: f32,
+    /// Ctrl+Space+左ドラッグでズームしている間、ズーム開始時点のカーソル位置(スクリーン座標)を
+    /// 保持しておくためのアンカー。ドラッグ中は常にこの位置を基準にズームする
+    /// (ドラッグ中のカーソル移動には追従させない)。
+    zoom_drag_anchor: Option<egui::Pos2>,
 }
 
 impl Default for ViewerApp {
@@ -28,8 +35,9 @@ impl Default for ViewerApp {
             overlay_texture: None,
             show_draft_overlay: true,
             overlay_alpha: 160,
-            zoom: 1.0,
             pan: egui::Vec2::ZERO,
+            zoom: 1.0,
+            zoom_drag_anchor: None,
         }
     }
 }
@@ -107,6 +115,21 @@ impl ViewerApp {
             ));
         }
     }
+
+    /// アンカー点(スクリーン座標)を固定したまま拡大率を変更する。
+    /// アンカーの直下にあった画像上の点が、ズーム後も同じスクリーン位置に来るよう
+    /// pan を調整する。
+    fn zoom_at(&mut self, anchor_screen: egui::Pos2, viewport_min: egui::Pos2, new_zoom: f32) {
+        let new_zoom = new_zoom.clamp(0.05, 40.0);
+        if new_zoom == self.zoom {
+            return;
+        }
+        // アンカーの「拡大前の画像ローカル座標」を求める
+        let image_local = (anchor_screen - (viewport_min + self.pan)) / self.zoom;
+        self.zoom = new_zoom;
+        // 同じ画像ローカル座標が、新しいズームでも同じスクリーン位置に来るようpanを再計算
+        self.pan = (anchor_screen - viewport_min) - image_local * self.zoom;
+    }
 }
 
 impl eframe::App for ViewerApp {
@@ -157,6 +180,10 @@ impl eframe::App for ViewerApp {
                         }
                     }
                 }
+
+                ui.separator();
+                ui.label(format!("{:.0}%", self.zoom * 100.0));
+                ui.weak("パン: Space+左drag / 中drag　ズーム: ホイール / Ctrl+Space+左drag(上下)");
             });
         });
 
@@ -171,58 +198,88 @@ impl eframe::App for ViewerApp {
                     return;
                 }
 
-                let Some(base_tex) = &self.base_texture else {
+                let Some(base_tex) = self.base_texture.clone() else {
                     ui.centered_and_justified(|ui| {
                         ui.label("「開く…」からTGAファイルを選択してください");
                     });
                     return;
                 };
 
-                // マウスホイールでズーム
+                let viewport_rect = ui.available_rect_before_wrap();
+                let response =
+                    ui.interact(viewport_rect, ui.id().with("pan_zoom_area"), egui::Sense::click_and_drag());
+
+                let space_held = ui.input(|i| i.key_down(Key::Space));
+                let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+
+                // --- ホイールズーム(カーソル位置を中心に、毎フレームのポインタ位置に追従) ---
                 let scroll = ui.input(|i| i.raw_scroll_delta.y);
                 if scroll != 0.0 {
-                    self.zoom = (self.zoom * (1.0 + scroll * 0.001)).clamp(0.05, 20.0);
+                    if let Some(hover_pos) = response.hover_pos() {
+                        let factor = (scroll * 0.0015).exp();
+                        let new_zoom = self.zoom * factor;
+                        self.zoom_at(hover_pos, viewport_rect.min, new_zoom);
+                    }
                 }
 
-                egui::ScrollArea::both().show(ui, |ui| {
-                    let size = base_tex.size_vec2() * self.zoom;
-                    let (rect, response) =
-                        ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                // --- 中ボタンドラッグ: 常にパン ---
+                if response.dragged_by(PointerButton::Middle) {
+                    self.pan += response.drag_delta();
+                }
 
-                    if response.dragged() {
-                        self.pan += response.drag_delta();
+                // --- Ctrl+Space+左ドラッグ(上下): ドラッグ開始位置をアンカーにズーム ---
+                if space_held && ctrl_held && response.dragged_by(PointerButton::Primary) {
+                    let anchor = *self.zoom_drag_anchor.get_or_insert_with(|| {
+                        response
+                            .interact_pointer_pos()
+                            .unwrap_or(viewport_rect.center())
+                    });
+                    let dy = response.drag_delta().y;
+                    // 上ドラッグ(dy<0)でズームイン、下ドラッグ(dy>0)でズームアウト
+                    let factor = (-dy * 0.01).exp();
+                    let new_zoom = self.zoom * factor;
+                    self.zoom_at(anchor, viewport_rect.min, new_zoom);
+                } else {
+                    // ズームドラッグ中でなければアンカーを解除し、次回ドラッグ開始時に
+                    // 新しいアンカーが取得されるようにする
+                    self.zoom_drag_anchor = None;
+                }
+
+                // --- Space + 左ドラッグ(Ctrl無し): パン ---
+                if space_held && !ctrl_held && response.dragged_by(PointerButton::Primary) {
+                    self.pan += response.drag_delta();
+                }
+
+                // --- 描画 ---
+                let painter = ui.painter_at(viewport_rect);
+                painter.rect_filled(viewport_rect, 0.0, egui::Color32::WHITE);
+
+                let image_size = base_tex.size_vec2() * self.zoom;
+                let image_rect = egui::Rect::from_min_size(viewport_rect.min + self.pan, image_size);
+
+                painter.image(
+                    base_tex.id(),
+                    image_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+
+                if self.show_draft_overlay {
+                    if let Some(overlay_tex) = &self.overlay_texture {
+                        let tint = egui::Color32::from_rgba_unmultiplied(
+                            255,
+                            255,
+                            255,
+                            self.overlay_alpha,
+                        );
+                        painter.image(
+                            overlay_tex.id(),
+                            image_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            tint,
+                        );
                     }
-
-                    // 透明部分が白背景として見えるよう、画像の下に白い矩形を敷く
-                    ui.painter().rect_filled(rect, 0.0, egui::Color32::WHITE);
-
-                    ui.painter().image(
-                        base_tex.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-
-                    if self.show_draft_overlay {
-                        if let Some(overlay_tex) = &self.overlay_texture {
-                            let tint = egui::Color32::from_rgba_unmultiplied(
-                                255,
-                                255,
-                                255,
-                                self.overlay_alpha,
-                            );
-                            ui.painter().image(
-                                overlay_tex.id(),
-                                rect,
-                                egui::Rect::from_min_max(
-                                    egui::pos2(0.0, 0.0),
-                                    egui::pos2(1.0, 1.0),
-                                ),
-                                tint,
-                            );
-                        }
-                    }
-                });
+                }
             });
     }
 }
