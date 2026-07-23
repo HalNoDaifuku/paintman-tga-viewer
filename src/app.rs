@@ -373,10 +373,12 @@ impl ViewerApp {
 
         // --- 描画 ---
         let painter = ui.painter_at(viewport_rect);
-        painter.rect_filled(viewport_rect, 0.0, egui::Color32::WHITE);
 
         let image_size = base_tex.size_vec2() * self.zoom;
         let image_rect = egui::Rect::from_min_size(viewport_rect.min + self.pan, image_size);
+
+        // 白背景は画像が実際に表示される範囲(image_rect)だけに敷く
+        painter.rect_filled(image_rect, 0.0, egui::Color32::WHITE);
 
         // 下書きレイヤーは通常のTGA画像の「下」に描画する。
         // 通常画像側の透明部分(アルファ0)から下書きが透けて見える構成。
