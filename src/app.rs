@@ -273,7 +273,6 @@ impl ViewerApp {
 
             ui.separator();
             ui.label(format!("{:.0}%", self.zoom * 100.0));
-            ui.weak("パン: Space+左drag / 中drag　ズーム: ホイール / Ctrl+Space+左drag(上下)");
         });
     }
 
@@ -306,7 +305,6 @@ impl ViewerApp {
 
             ui.label(format!("{} / {}", index + 1, frame_count));
             ui.weak(current_name);
-            ui.weak("(← →キーでコマ送り)");
         });
 
         if index != seq.current_index {
