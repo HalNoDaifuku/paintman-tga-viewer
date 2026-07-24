@@ -1,3 +1,7 @@
+// Windowsでexeを実行した際に、背後に黒いコンソールウィンドウが
+// 表示されないようにする(Windows以外では無視される)。
+#![windows_subsystem = "windows"]
+
 mod app;
 mod tga;
 
