@@ -68,6 +68,7 @@ fn decode_with_image_crate(data: &[u8]) -> Option<DecodedImage> {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)] // Other は将来のエラー種別追加に備えて用意している汎用バリアント
 pub enum TgaError {
     TooShort,
     UnsupportedImageType(u8),
@@ -135,7 +136,11 @@ impl DraftTile {
 
 /// 下書きレイヤー全体（複数タイルの集合）
 pub struct DraftLayer {
+    // 現状アプリ側では未参照だが、仕様上の意味を持つ値なので保持している
+    // (アウターヘッダーに含まれるキャンバスサイズ。本来メイン画像と一致するはず)
+    #[allow(dead_code)]
     pub canvas_width: u32,
+    #[allow(dead_code)]
     pub canvas_height: u32,
     pub tiles: Vec<DraftTile>,
 }
