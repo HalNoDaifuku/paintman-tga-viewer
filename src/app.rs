@@ -276,51 +276,82 @@ impl ViewerApp {
         });
     }
 
-    /// シークバー(最下段)の描画。戻り値は「ユーザーがこのフレームでインデックスを変更したか」
+    /// シークバー(最下段)の描画。
+    /// ボタン・フレーム数表示の行と、ウィンドウ横幅いっぱいに広がるバー本体を分けて描画する。
+    /// バー本体は `frame_count` 個の等幅セグメントに分割され、現在のフレームに対応する
+    /// セグメント(幅 = 全体の 1/frame_count)だけがハイライトされる。クリック・ドラッグで
+    /// 該当セグメントのフレームへジャンプする。
     fn draw_seek_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(seq) = &self.frame_sequence else {
             return;
         };
         let frame_count = seq.frames.len();
-        let mut index = seq.current_index;
-        let current_name = seq.frames[index]
+        let current_index = seq.current_index;
+        let current_name = seq.frames[current_index]
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
 
         ui.separator();
+
         ui.horizontal(|ui| {
-            if ui.button("◀").clicked() && index > 0 {
-                index -= 1;
+            if ui.button("◀").clicked() && current_index > 0 {
+                self.go_to_frame(current_index - 1, ctx);
             }
-
-            let slider =
-                egui::Slider::new(&mut index, 0..=frame_count.saturating_sub(1)).show_value(false);
-            ui.add(slider);
-
-            if ui.button("▶").clicked() && index + 1 < frame_count {
-                index += 1;
+            if ui.button("▶").clicked() && current_index + 1 < frame_count {
+                self.go_to_frame(current_index + 1, ctx);
             }
-
-            ui.label(format!("{} / {}", index + 1, frame_count));
+            ui.label(format!("{} / {}", current_index + 1, frame_count));
             ui.weak(current_name);
         });
 
-        if index != seq.current_index {
-            self.go_to_frame(index, ctx);
+        // --- バー本体(ウィンドウ横幅いっぱい) ---
+        // 他の行(ツールバーの文字列など)の内容量に引っ張られて `ui.available_width()` が
+        // 実際のウィンドウ幅より広く(縮まなく)なることがあるため、ウィンドウの実サイズを
+        // 直接 `ctx.input(|i| i.content_rect())` から取得して使う。
+        let full_width = ctx.input(|i| i.content_rect()).width();
+        let bar_height = 10.0;
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(full_width, bar_height),
+            egui::Sense::click_and_drag(),
+        );
+
+        let painter = ui.painter_at(rect);
+        // トラック(背景・濃いグレー)
+        painter.rect_filled(rect, 2.0, egui::Color32::from_gray(50));
+
+        // 現在フレームのセグメント(幅 = 全体の 1/frame_count・白)
+        let seg_width = rect.width() / frame_count as f32;
+        let seg_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x + seg_width * current_index as f32, rect.min.y),
+            egui::vec2(seg_width, rect.height()),
+        );
+        painter.rect_filled(seg_rect, 2.0, egui::Color32::WHITE);
+
+        // クリック・ドラッグでシーク
+        if response.clicked() || response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let rel_x = (pos.x - rect.min.x).clamp(0.0, (rect.width() - 0.001).max(0.0));
+                let idx = ((rel_x / seg_width).floor() as usize).min(frame_count - 1);
+                if idx != current_index {
+                    self.go_to_frame(idx, ctx);
+                }
+            }
         }
     }
 
     /// 画像表示エリア(キャンバス)の描画。パン・ズーム操作もここで処理する。
-    fn draw_canvas(&mut self, ui: &mut egui::Ui, available_height: f32) {
+    fn draw_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, available_height: f32) {
+        let full_width = ctx.input(|i| i.content_rect()).width();
+
         if let Some(err) = &self.error_message {
             ui.colored_label(egui::Color32::RED, err);
             return;
         }
 
         let Some(base_tex) = self.base_texture.clone() else {
-            ui.allocate_ui(egui::vec2(ui.available_width(), available_height), |ui| {
+            ui.allocate_ui(egui::vec2(full_width, available_height), |ui| {
                 ui.centered_and_justified(|ui| {
                     ui.label("「開く…」からTGAファイルを選択してください");
                 });
@@ -329,7 +360,7 @@ impl ViewerApp {
         };
 
         let (viewport_rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), available_height),
+            egui::vec2(full_width, available_height),
             egui::Sense::click_and_drag(),
         );
 
@@ -431,10 +462,10 @@ impl eframe::App for ViewerApp {
         // シークバーがある場合は先に高さ分を見積もり、キャンバスの高さから差し引く
         // (パネルを使わない構成のため、大まかな固定値で近似する)
         let has_seek_bar = self.frame_sequence.is_some();
-        let seek_bar_reserved = if has_seek_bar { 44.0 } else { 0.0 };
+        let seek_bar_reserved = if has_seek_bar { 68.0 } else { 0.0 };
         let canvas_height = (ui.available_height() - seek_bar_reserved).max(50.0);
 
-        self.draw_canvas(ui, canvas_height);
+        self.draw_canvas(ui, &ctx, canvas_height);
 
         if has_seek_bar {
             self.draw_seek_bar(ui, &ctx);
