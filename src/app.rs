@@ -366,6 +366,7 @@ impl ViewerApp {
 
         let space_held = ui.input(|i| i.key_down(Key::Space));
         let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+        let zoom_combo_held = space_held && ctrl_held;
 
         // --- ホイールズーム(カーソル位置を中心に、毎フレームのポインタ位置に追従) ---
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -377,13 +378,9 @@ impl ViewerApp {
             }
         }
 
-        // --- 中ボタンドラッグ: 常にパン ---
-        if response.dragged_by(PointerButton::Middle) {
-            self.pan += response.drag_delta();
-        }
-
         // --- Ctrl+Space+左ドラッグ(上下): ドラッグ開始位置をアンカーにズーム ---
-        if space_held && ctrl_held && response.dragged_by(PointerButton::Primary) {
+        let is_zoom_dragging = zoom_combo_held && response.dragged_by(PointerButton::Primary);
+        if is_zoom_dragging {
             let anchor = *self.zoom_drag_anchor.get_or_insert_with(|| {
                 response
                     .interact_pointer_pos()
@@ -400,9 +397,21 @@ impl ViewerApp {
             self.zoom_drag_anchor = None;
         }
 
-        // --- Space + 左ドラッグ(Ctrl無し): パン ---
-        if space_held && !ctrl_held && response.dragged_by(PointerButton::Primary) {
+        // --- パン: 左クリックドラッグ(ズーム操作中を除く) / 中ボタンドラッグ ---
+        let is_pan_dragging = (!zoom_combo_held && response.dragged_by(PointerButton::Primary))
+            || response.dragged_by(PointerButton::Middle);
+        if is_pan_dragging {
             self.pan += response.drag_delta();
+        }
+
+        // --- カーソルアイコン: ズーム操作中/可能なら上下矢印、パン操作中/可能なら移動マーク(IDC_SIZEALL) ---
+        if response.hovered() || response.dragged() {
+            let icon = if zoom_combo_held {
+                egui::CursorIcon::ResizeVertical
+            } else {
+                egui::CursorIcon::Move
+            };
+            ctx.output_mut(|o| o.cursor_icon = icon);
         }
 
         // --- 描画 ---
@@ -448,7 +457,10 @@ impl eframe::App for ViewerApp {
         // --- 左右矢印キーでコマ送り(テキスト入力欄が無いので常時受け付けてよい) ---
         if let Some(seq) = &self.frame_sequence {
             let (pressed_left, pressed_right) = ctx.input(|i| {
-                (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight))
+                (
+                    i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::Comma),
+                    i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Period),
+                )
             });
             if pressed_left && seq.current_index > 0 {
                 self.go_to_frame(seq.current_index - 1, &ctx);
