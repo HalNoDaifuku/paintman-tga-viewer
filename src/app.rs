@@ -80,7 +80,8 @@ pub struct ViewerApp {
     overlay_texture: Option<egui::TextureHandle>,
 
     show_draft_overlay: bool,
-    overlay_alpha: u8,
+    /// 下書きレイヤーの不透明度(0〜100%)
+    overlay_opacity_percent: u8,
 
     frame_sequence: Option<FrameSequence>,
 
@@ -104,7 +105,7 @@ impl Default for ViewerApp {
             base_texture: None,
             overlay_texture: None,
             show_draft_overlay: true,
-            overlay_alpha: 160,
+            overlay_opacity_percent: 50,
             frame_sequence: None,
             pan: egui::Vec2::ZERO,
             zoom: 1.0,
@@ -245,7 +246,11 @@ impl ViewerApp {
             let has_draft = matches!(&self.parsed, Some(p) if p.draft_layer.is_some());
             ui.add_enabled_ui(has_draft, |ui| {
                 ui.checkbox(&mut self.show_draft_overlay, "下書きレイヤーを表示");
-                ui.add(egui::Slider::new(&mut self.overlay_alpha, 0..=255).text("不透明度"));
+                ui.add(
+                    egui::Slider::new(&mut self.overlay_opacity_percent, 0..=100)
+                        .suffix("%")
+                        .text("不透明度"),
+                );
             });
 
             if let Some(parsed) = &self.parsed {
@@ -384,8 +389,9 @@ impl ViewerApp {
         // 通常画像側の透明部分(アルファ0)から下書きが透けて見える構成。
         if self.show_draft_overlay {
             if let Some(overlay_tex) = &self.overlay_texture {
-                let tint =
-                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, self.overlay_alpha);
+                let alpha_u8 =
+                    ((self.overlay_opacity_percent as f32 / 100.0) * 255.0).round() as u8;
+                let tint = egui::Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
                 painter.image(
                     overlay_tex.id(),
                     image_rect,
