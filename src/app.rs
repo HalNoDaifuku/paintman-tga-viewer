@@ -282,8 +282,13 @@ impl ViewerApp {
                 if ui.button("◀").clicked() && current_index > 0 {
                     self.go_to_frame(current_index - 1, ctx);
                 }
-                if ui.button("▶").clicked() && current_index + 1 < frame_count {
-                    self.go_to_frame(current_index + 1, ctx);
+                if ui.button("▶").clicked() {
+                    let next = if current_index + 1 < frame_count {
+                        current_index + 1
+                    } else {
+                        0 // 最終フレームで次へ進もうとしたら最初のフレームへループ
+                    };
+                    self.go_to_frame(next, ctx);
                 }
                 ui.label(format!("{} / {}", current_index + 1, frame_count));
                 ui.weak(current_name);
@@ -468,8 +473,13 @@ impl eframe::App for ViewerApp {
             });
             if pressed_left && seq.current_index > 0 {
                 self.go_to_frame(seq.current_index - 1, &ctx);
-            } else if pressed_right && seq.current_index + 1 < seq.frames.len() {
-                self.go_to_frame(seq.current_index + 1, &ctx);
+            } else if pressed_right {
+                let next = if seq.current_index + 1 < seq.frames.len() {
+                    seq.current_index + 1
+                } else {
+                    0 // 最終フレームで次へ進もうとしたら最初のフレームへループ
+                };
+                self.go_to_frame(next, &ctx);
             }
         }
 
