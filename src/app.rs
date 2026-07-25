@@ -122,6 +122,17 @@ impl ViewerApp {
         self.load_path(path, ctx);
     }
 
+    /// ファイル選択ダイアログを表示し、選ばれたファイルを開く。
+    /// 「開く…」ボタンと `Ctrl+O` ショートカットの両方から呼ばれる共通処理。
+    fn open_file_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("TGA画像", &["tga"])
+            .pick_file()
+        {
+            self.open_file(path, ctx);
+        }
+    }
+
     /// コマ送り(前後の連番ファイルへの移動)専用。既知の `frame_sequence` は保持したまま
     /// 表示だけを切り替える。
     fn go_to_frame(&mut self, index: usize, ctx: &egui::Context) {
@@ -229,12 +240,7 @@ impl ViewerApp {
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             if ui.button("開く…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("TGA画像", &["tga"])
-                    .pick_file()
-                {
-                    self.open_file(path, ctx);
-                }
+                self.open_file_dialog(ctx);
             }
 
             if let Some(path) = &self.current_path {
@@ -462,6 +468,12 @@ impl eframe::App for ViewerApp {
     // &egui::Context の代わりにアプリ全体を表す &mut egui::Ui が渡される。
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        // --- Ctrl+O でファイルを開く ---
+        let open_shortcut_pressed = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::O));
+        if open_shortcut_pressed {
+            self.open_file_dialog(&ctx);
+        }
 
         // --- 左右矢印キーでコマ送り(テキスト入力欄が無いので常時受け付けてよい) ---
         if let Some(seq) = &self.frame_sequence {
