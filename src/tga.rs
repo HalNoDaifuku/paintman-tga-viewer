@@ -312,11 +312,24 @@ fn detect_and_parse_draft_layer(data: &[u8], main_image_end: usize) -> Option<Dr
         return None;
     }
 
+    // タグ(0xFF060000)はファイルによっては複数回出現することがある。
+    // 例: 1つ目が「タイル数0の別種の空ブロック」(len=192など、24以外)で、
+    // 2つ目が実際のタイルを持つ本物の下書きレイヤーブロック、というケースを確認済み。
+    // 最初に見つかったタグの解析結果(タイル数0)だけで諦めず、後続のタグも
+    // 順番に試し、実際にタイルを含むブロックが見つかればそれを採用する。
     let tag_bytes = [0xFFu8, 0x06, 0x00, 0x00];
-    let block_start = find_bytes(&data[..retas_pos], &tag_bytes, after_footer2)?;
-    let block = &data[block_start..retas_pos];
+    let mut search_from = after_footer2;
+    while let Some(tag_pos) = find_bytes(&data[..retas_pos], &tag_bytes, search_from) {
+        let block = &data[tag_pos..retas_pos];
+        if let Some(draft) = parse_draft_block(block) {
+            return Some(draft);
+        }
+        // このタグ位置では有効な下書きレイヤーが得られなかったので、
+        // 次のタグ出現位置から再度探す
+        search_from = tag_pos + tag_bytes.len();
+    }
 
-    parse_draft_block(block)
+    None
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
