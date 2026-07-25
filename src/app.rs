@@ -241,18 +241,6 @@ impl ViewerApp {
                 ui.label(path);
             }
 
-            ui.separator();
-
-            let has_draft = matches!(&self.parsed, Some(p) if p.draft_layer.is_some());
-            ui.add_enabled_ui(has_draft, |ui| {
-                ui.checkbox(&mut self.show_draft_overlay, "下書きレイヤーを表示");
-                ui.add(
-                    egui::Slider::new(&mut self.overlay_opacity_percent, 0..=100)
-                        .suffix("%")
-                        .text("不透明度"),
-                );
-            });
-
             if let Some(parsed) = &self.parsed {
                 ui.separator();
                 match &parsed.draft_layer {
@@ -270,43 +258,59 @@ impl ViewerApp {
                     }
                 }
             }
-
-            ui.separator();
-            ui.label(format!("{:.0}%", self.zoom * 100.0));
         });
     }
 
-    /// シークバー(最下段)の描画。
-    /// ボタン・フレーム数表示の行と、ウィンドウ横幅いっぱいに広がるバー本体を分けて描画する。
-    /// バー本体は `frame_count` 個の等幅セグメントに分割され、現在のフレームに対応する
-    /// セグメント(幅 = 全体の 1/frame_count)だけがハイライトされる。クリック・ドラッグで
-    /// 該当セグメントのフレームへジャンプする。
-    fn draw_seek_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// 画面下部のバー。
+    /// 連番ファイルの場合は「◀ ▶ x/総数 ファイル名」+ ウィンドウ横幅いっぱいのシーク
+    /// バー本体(セグメント方式)を表示する。連番でない場合はこの行自体は出さない。
+    /// 「下書きレイヤーを表示」チェック・不透明度・ズーム%表示は、連番の有無に関わらず
+    /// 常にこの行の右側に表示する。
+    fn draw_bottom_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.separator();
+
+        ui.horizontal(|ui| {
+            if let Some(seq) = &self.frame_sequence {
+                let frame_count = seq.frames.len();
+                let current_index = seq.current_index;
+                let current_name = seq.frames[current_index]
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                if ui.button("◀").clicked() && current_index > 0 {
+                    self.go_to_frame(current_index - 1, ctx);
+                }
+                if ui.button("▶").clicked() && current_index + 1 < frame_count {
+                    self.go_to_frame(current_index + 1, ctx);
+                }
+                ui.label(format!("{} / {}", current_index + 1, frame_count));
+                ui.weak(current_name);
+                ui.separator();
+            }
+
+            let has_draft = matches!(&self.parsed, Some(p) if p.draft_layer.is_some());
+            ui.add_enabled_ui(has_draft, |ui| {
+                ui.checkbox(&mut self.show_draft_overlay, "下書きレイヤーを表示");
+                ui.add(
+                    egui::Slider::new(&mut self.overlay_opacity_percent, 0..=100)
+                        .suffix("%")
+                        .text("不透明度"),
+                );
+            });
+
+            ui.separator();
+            ui.label(format!("ズーム : {:.0}%", self.zoom * 100.0));
+        });
+
+        // --- シークバー本体(ウィンドウ横幅いっぱい。連番ファイルの場合のみ) ---
         let Some(seq) = &self.frame_sequence else {
             return;
         };
         let frame_count = seq.frames.len();
         let current_index = seq.current_index;
-        let current_name = seq.frames[current_index]
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
 
-        ui.separator();
-
-        ui.horizontal(|ui| {
-            if ui.button("◀").clicked() && current_index > 0 {
-                self.go_to_frame(current_index - 1, ctx);
-            }
-            if ui.button("▶").clicked() && current_index + 1 < frame_count {
-                self.go_to_frame(current_index + 1, ctx);
-            }
-            ui.label(format!("{} / {}", current_index + 1, frame_count));
-            ui.weak(current_name);
-        });
-
-        // --- バー本体(ウィンドウ横幅いっぱい) ---
         // 他の行(ツールバーの文字列など)の内容量に引っ張られて `ui.available_width()` が
         // 実際のウィンドウ幅より広く(縮まなく)なることがあるため、ウィンドウの実サイズを
         // 直接 `ctx.input(|i| i.content_rect())` から取得して使う。
@@ -471,16 +475,14 @@ impl eframe::App for ViewerApp {
 
         self.draw_toolbar(ui, &ctx);
 
-        // シークバーがある場合は先に高さ分を見積もり、キャンバスの高さから差し引く
-        // (パネルを使わない構成のため、大まかな固定値で近似する)
+        // 下部バー(常に1行 + 連番の場合のみシークバー本体)の高さ分を先に見積もり、
+        // キャンバスの高さから差し引く(パネルを使わない構成のため、大まかな固定値で近似する)
         let has_seek_bar = self.frame_sequence.is_some();
-        let seek_bar_reserved = if has_seek_bar { 68.0 } else { 0.0 };
+        let seek_bar_reserved = if has_seek_bar { 68.0 } else { 38.0 };
         let canvas_height = (ui.available_height() - seek_bar_reserved).max(50.0);
 
         self.draw_canvas(ui, &ctx, canvas_height);
 
-        if has_seek_bar {
-            self.draw_seek_bar(ui, &ctx);
-        }
+        self.draw_bottom_bar(ui, &ctx);
     }
 }
