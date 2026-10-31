@@ -1,0 +1,111 @@
+name: nightly
+
+# main ブランチへ push するたびに、Windows / macOS / Linux 向けのバイナリをビルドし、
+# 「nightly」タグの Release を最新のものに差し替える。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 連続 push 時に古いビルドを破棄し、Release の更新が競合しないようにする
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN_NAME: paintman_tga_viewer
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          # macOS は Apple Silicon の runner 1台で、arm64 と Intel の両方をビルドする
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # edition 2024 は Rust 1.85 以上が必要
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev libgtk-3-dev
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          NAME="${BIN_NAME}-nightly-${{ matrix.target }}"
+          mkdir -p "dist/${NAME}"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/${BIN_NAME}.exe" "dist/${NAME}/"
+          else
+            cp "target/${{ matrix.target }}/release/${BIN_NAME}" "dist/${NAME}/"
+          fi
+          cp README.md "dist/${NAME}/"
+          cd dist
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a "${NAME}.zip" "${NAME}"
+          else
+            tar czf "${NAME}.tar.gz" "${NAME}"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: publish nightly release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Recreate the nightly release
+        run: |
+          # 既存の nightly Release とタグを削除して、最新コミットで作り直す
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly artifacts/* \
+            --prerelease \
+            --target "${{ github.sha }}" \
+            --title "nightly (${GITHUB_SHA::7})" \
+            --notes "main ブランチの最新コミット ${{ github.sha }} から自動ビルドしたバイナリです。"
